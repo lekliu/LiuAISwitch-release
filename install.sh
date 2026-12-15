@@ -27,7 +27,9 @@ warn()  { echo -e "${YELLOW}[WARN]${PLAIN} $1"; }
 err()   { echo -e "${RED}[ERR]${PLAIN} $1"; exit 1; }
 
 check_root() {
-    [[ $EUID -ne 0 ]] && err "请使用 root 权限运行本脚本 (sudo -i 或 sudo bash ...)"
+    if [[ $EUID -ne 0 ]]; then
+        err "请使用 root 权限运行本脚本 (sudo -i 或 sudo bash ...)"
+    fi
 }
 
 detect_arch() {
@@ -63,11 +65,15 @@ install_deps() {
 get_latest_tag() {
     local api_url="https://api.github.com/repos/${RELEASE_REPO}/releases/latest"
     local auth_header=()
-    [[ -n "${GH_TOKEN:-}" ]] && auth_header=(-H "Authorization: Bearer ${GH_TOKEN}")
+    if [[ -n "${GH_TOKEN:-}" ]]; then
+        auth_header=(-H "Authorization: Bearer ${GH_TOKEN}")
+    fi
 
     local tag
     tag=$(curl -fsSL "${auth_header[@]}" "$api_url" | grep -m1 '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
-    [[ -z "$tag" ]] && err "获取最新版本失败，请检查仓库 ${RELEASE_REPO} 是否已发布 Release 或网络连通性。"
+    if [[ -z "$tag" ]]; then
+        err "获取最新版本失败，请检查仓库 ${RELEASE_REPO} 是否已发布 Release 或网络连通性。"
+    fi
     echo "$tag"
 }
 
@@ -85,7 +91,9 @@ download_binary() {
             "https://api.github.com/repos/${RELEASE_REPO}/releases/tags/${tag}" \
             | grep -B1 "\"name\": \"${asset}\"" -A5 \
             | grep '"url":' | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-        [[ -z "$asset_url" ]] && err "未在 Release ${tag} 中找到 ${asset}"
+        if [[ -z "$asset_url" ]]; then
+            err "未在 Release ${tag} 中找到 ${asset}"
+        fi
         curl -fL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/octet-stream" \
             "$asset_url" -o "${tmp_dir}/${asset}"
     else
@@ -94,7 +102,9 @@ download_binary() {
     fi
 
     tar -xzf "${tmp_dir}/${asset}" -C "$tmp_dir"
-    [[ ! -f "${tmp_dir}/liuaiswitch" ]] && err "压缩包内未找到 liuaiswitch 可执行文件"
+    if [[ ! -f "${tmp_dir}/liuaiswitch" ]]; then
+        err "压缩包内未找到 liuaiswitch 可执行文件"
+    fi
 
     install -m 755 "${tmp_dir}/liuaiswitch" "$BIN_PATH"
     ok "二进制已安装至 ${BIN_PATH}"
@@ -149,8 +159,12 @@ configure_env() {
         read -rp "$(echo -e "${YELLOW}请输入证书私钥路径 [${default_key}]: ${PLAIN}")" tls_key
         tls_key="${tls_key:-$default_key}"
 
-        [[ ! -f "$tls_cert" ]] && err "证书文件不存在: ${tls_cert}"
-        [[ ! -f "$tls_key" ]] && err "私钥文件不存在: ${tls_key}"
+        if [[ ! -f "$tls_cert" ]]; then
+            err "证书文件不存在: ${tls_cert}"
+        fi
+        if [[ ! -f "$tls_key" ]]; then
+            err "私钥文件不存在: ${tls_key}"
+        fi
     fi
 
     local port token
@@ -197,7 +211,9 @@ print_access_info() {
     # shellcheck disable=SC1090
     source "$ENV_FILE"
     local scheme="http"
-    [[ -n "${TLS_CERT:-}" ]] && scheme="https"
+    if [[ -n "${TLS_CERT:-}" ]]; then
+        scheme="https"
+    fi
     local ip
     ip=$(curl -fsSL4 --max-time 3 https://api.ipify.org 2>/dev/null || echo "<你的服务器IP>")
 
@@ -226,7 +242,9 @@ do_install() {
 }
 
 do_update() {
-    [[ ! -f "$BIN_PATH" ]] && err "尚未安装 LiuAISwitch，请先选择安装。"
+    if [[ ! -f "$BIN_PATH" ]]; then
+        err "尚未安装 LiuAISwitch，请先选择安装。"
+    fi
     detect_arch
     local tag
     tag=$(get_latest_tag)
@@ -237,7 +255,9 @@ do_update() {
 
 do_uninstall() {
     read -rp "$(echo -e "${RED}确认卸载 LiuAISwitch? 是否同时删除数据库和配置? [y/N/all]: ${PLAIN}")" confirm
-    [[ ! "$confirm" =~ ^([Yy]|all)$ ]] && return
+    if [[ ! "$confirm" =~ ^([Yy]|all)$ ]]; then
+        return
+    fi
 
     systemctl stop "$SERVICE_NAME" 2>/dev/null || true
     systemctl disable "$SERVICE_NAME" 2>/dev/null || true
