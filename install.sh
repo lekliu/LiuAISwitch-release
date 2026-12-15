@@ -144,6 +144,49 @@ EOF
     systemctl enable "$SERVICE_NAME" >/dev/null 2>&1
 }
 
+issue_acme_cert() {
+    local domain email
+    read -rp "$(echo -e "${YELLOW}请输入已解析到本机的域名 (如 gg.yyfei.com): ${PLAIN}")" domain
+    if [[ -z "$domain" ]]; then
+        err "域名不能为空"
+    fi
+    read -rp "$(echo -e "${YELLOW}请输入证书通知邮箱 [admin@${domain}]: ${PLAIN}")" email
+    email="${email:-admin@${domain}}"
+
+    if ss -tulpn 2>/dev/null | grep -qE ':80\b'; then
+        err "检测到 80 端口已被占用，acme.sh --standalone 模式需要临时使用 80 端口。请先释放 80 端口或改用手动证书路径。"
+    fi
+
+    if ! command -v socat >/dev/null 2>&1; then
+        info "安装证书申请依赖 socat..."
+        if command -v apt-get >/dev/null 2>&1; then
+            apt-get update -y >/dev/null && apt-get install -y socat >/dev/null
+        elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y socat >/dev/null
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y socat >/dev/null
+        else
+            err "请先手动安装 socat 后重试。"
+        fi
+    fi
+
+    local acme_bin="/root/.acme.sh/acme.sh"
+    if [[ ! -f "$acme_bin" ]]; then
+        info "正在安装 acme.sh..."
+        curl -fsSL https://get.acme.sh | sh -s email="$email"
+    fi
+
+    info "正在为 ${domain} 申请 Let's Encrypt 证书 (需确保域名已解析到本机且放行 80 端口)..."
+    "$acme_bin" --issue -d "$domain" --standalone --server letsencrypt
+
+    mkdir -p "${INSTALL_DIR}/cert"
+    "$acme_bin" --install-cert -d "$domain" \
+        --fullchain-file "${INSTALL_DIR}/cert/cert.pem" \
+        --key-file "${INSTALL_DIR}/cert/private.key"
+
+    ok "证书已安装至 ${INSTALL_DIR}/cert/ (支持到期自动续期与热加载)"
+}
+
 configure_env() {
     mkdir -p "${INSTALL_DIR}/logs"
 
@@ -151,30 +194,43 @@ configure_env() {
     local default_token
     default_token=$(openssl rand -hex 12 2>/dev/null || echo "admin123")
     local use_tls="n"
-    local default_cert=""
-    local default_key=""
 
-    # 检测是否存在 sing-box 证书，存在则给出便捷默认值
-    if [[ -f "/etc/s-box/cert.pem" && -f "/etc/s-box/private.key" ]]; then
-        info "检测到本机存在 /etc/s-box/ 证书文件，可直接复用并支持自动热加载。"
-        default_cert="/etc/s-box/cert.pem"
-        default_key="/etc/s-box/private.key"
-    fi
-
-    read -rp "$(echo -e "${YELLOW}是否启用原生 HTTPS (复用已有域名证书)? [y/N]: ${PLAIN}")" use_tls
+    read -rp "$(echo -e "${YELLOW}是否启用原生 HTTPS? [y/N]: ${PLAIN}")" use_tls
     local tls_cert="" tls_key=""
     if [[ "$use_tls" =~ ^[Yy]$ ]]; then
-        default_port="8443"
-        read -rp "$(echo -e "${YELLOW}请输入证书公钥路径 [${default_cert}]: ${PLAIN}")" tls_cert
-        tls_cert="${tls_cert:-$default_cert}"
-        read -rp "$(echo -e "${YELLOW}请输入证书私钥路径 [${default_key}]: ${PLAIN}")" tls_key
-        tls_key="${tls_key:-$default_key}"
-
-        if [[ ! -f "$tls_cert" ]]; then
-            err "证书文件不存在: ${tls_cert}"
+        if ss -tulpn 2>/dev/null | grep -qE ':443\b'; then
+            default_port="8443"
+        else
+            default_port="443"
         fi
-        if [[ ! -f "$tls_key" ]]; then
-            err "私钥文件不存在: ${tls_key}"
+
+        echo "  1) 自动为域名申请免费 Let's Encrypt 证书 (推荐，独立存放在 ${INSTALL_DIR}/cert/)"
+        echo "  2) 手动指定已有证书文件路径 (例如 /etc/s-box/cert.pem)"
+        local tls_mode
+        read -rp "$(echo -e "${YELLOW}请选择证书方式 [1/2，默认 1]: ${PLAIN}")" tls_mode
+        tls_mode="${tls_mode:-1}"
+
+        if [[ "$tls_mode" == "1" ]]; then
+            issue_acme_cert
+            tls_cert="${INSTALL_DIR}/cert/cert.pem"
+            tls_key="${INSTALL_DIR}/cert/private.key"
+        else
+            local default_cert="" default_key=""
+            if [[ -f "/etc/s-box/cert.pem" && -f "/etc/s-box/private.key" ]]; then
+                default_cert="/etc/s-box/cert.pem"
+                default_key="/etc/s-box/private.key"
+            fi
+            read -rp "$(echo -e "${YELLOW}请输入证书公钥路径 [${default_cert}]: ${PLAIN}")" tls_cert
+            tls_cert="${tls_cert:-$default_cert}"
+            read -rp "$(echo -e "${YELLOW}请输入证书私钥路径 [${default_key}]: ${PLAIN}")" tls_key
+            tls_key="${tls_key:-$default_key}"
+
+            if [[ ! -f "$tls_cert" ]]; then
+                err "证书文件不存在: ${tls_cert}"
+            fi
+            if [[ ! -f "$tls_key" ]]; then
+                err "私钥文件不存在: ${tls_key}"
+            fi
         fi
     fi
 
