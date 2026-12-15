@@ -63,14 +63,25 @@ install_deps() {
 }
 
 get_latest_tag() {
-    local api_url="https://api.github.com/repos/${RELEASE_REPO}/releases/latest"
-    local auth_header=()
+    local tag=""
     if [[ -n "${GH_TOKEN:-}" ]]; then
-        auth_header=(-H "Authorization: Bearer ${GH_TOKEN}")
+        tag=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${RELEASE_REPO}/releases/latest" 2>/dev/null \
+            | grep -m1 '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/' || true)
+    else
+        # 优先通过 github.com 重定向解析最新 tag，避免共享云 IP 触发 api.github.com 限流
+        local effective_url
+        effective_url=$(curl -sL --max-time 15 -o /dev/null -w '%{url_effective}' \
+            "https://github.com/${RELEASE_REPO}/releases/latest" || true)
+        if [[ "$effective_url" == *"/releases/tag/"* ]]; then
+            tag="${effective_url##*/releases/tag/}"
+        fi
+        if [[ -z "$tag" ]]; then
+            tag=$(curl -sL --max-time 15 "https://api.github.com/repos/${RELEASE_REPO}/releases/latest" \
+                | grep -m1 '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/' || true)
+        fi
     fi
 
-    local tag
-    tag=$(curl -fsSL "${auth_header[@]}" "$api_url" | grep -m1 '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')
     if [[ -z "$tag" ]]; then
         err "获取最新版本失败，请检查仓库 ${RELEASE_REPO} 是否已发布 Release 或网络连通性。"
     fi
@@ -229,10 +240,13 @@ print_access_info() {
 }
 
 do_install() {
+    info "开始安装 LiuAISwitch..."
     detect_arch
     install_deps
+    info "正在获取最新版本信息 (${RELEASE_REPO})..."
     local tag
     tag=$(get_latest_tag)
+    ok "检测到最新版本: ${tag}"
     download_binary "$tag"
     configure_env
     write_service
@@ -246,6 +260,7 @@ do_update() {
         err "尚未安装 LiuAISwitch，请先选择安装。"
     fi
     detect_arch
+    info "正在检查最新版本 (${RELEASE_REPO})..."
     local tag
     tag=$(get_latest_tag)
     download_binary "$tag"
